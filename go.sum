@@ -149,8 +149,8 @@ github.com/rs/cors v1.11.1/go.mod h1:XyqrcTp5zjWr1wsJ8PIRZssZ8b/WMcMf71DJnit4EMU
 github.com/russross/blackfriday/v2 v2.1.0/go.mod h1:+Rmxgy9KzJVeS9/2gXHxylqXiyQDYRxCVz55jmeOWTM=
 github.com/sapcc/go-api-declarations v1.25.1 h1:Lrbf8TZY/ARg0J9IrlrObqnXjrzSzmYKQd/L/a71Lsg=
 github.com/sapcc/go-api-declarations v1.25.1/go.mod h1:bJkK8wphzlmUmN5lxBv8BbfxUXMOkW+UiC10xBHXsFs=
-github.com/sapcc/go-bits v0.0.0-20261126170205-c4438fd89447 h1:Cw6cxTQaNnUeuHP4K1VlXLCwHjwwJb4PcVjY/nrlzeY=
-github.com/sapcc/go-bits v0.0.0-20261126170205-c4438fd89447/go.mod h1:iYFB1a1nZVLaEXp2L158ZOyf3x7shJnEmtlaDUoFRZQ=
+github.com/sapcc/go-bits v0.0.0-20261201101947-70761714338f h1:8qj9v4LC864aZHTAObE8Jv6j1mKnTtmEpq7W7K3pkGU=
+github.com/sapcc/go-bits v0.0.0-20261201101947-70761714338f/go.mod h1:iYFB1a1nZVLaEXp2L158ZOyf3x7shJnEmtlaDUoFRZQ=
 github.com/sirupsen/logrus v1.2.0/go.mod h1:LxeOpSwHxABJmUn/MG1IvRgCAasNZTLOkJPxbbu5VWo=
 github.com/sirupsen/logrus v1.4.2/go.mod h1:tLMulIdttU9McNUspp0xgXVQah82FyeX6MwdIuYE2rE=
 github.com/sirupsen/logrus v1.10.2 h1:G2SED73/qrAu6YwbdxOD6peLkCBI3z7L+ykJFTXJBBo=
