@@ -13,7 +13,7 @@ mkShell {
     golangci-lint
     gotools # goimports
     openssl
-    postgresql_18
+    postgresql_19
     renovate
     reuse
     typos

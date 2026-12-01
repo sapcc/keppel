@@ -76,8 +76,8 @@ jobs:
       - name: Run tests and generate coverage report
         run: |
           sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
-          sudo apt-get install -y --no-install-recommends postgresql-18
-          export PATH=/usr/lib/postgresql/18/bin:$PATH
+          sudo apt-get install -y --no-install-recommends postgresql-19
+          export PATH=/usr/lib/postgresql/19/bin:$PATH
           make build/cover.out
       - name: Archive code coverage results
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
