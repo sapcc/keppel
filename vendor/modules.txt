@@ -26,7 +26,7 @@ cel.dev/cel-go/parser/gen
 # cel.dev/expr v0.25.1
 ## explicit; go 1.23.0
 cel.dev/expr
-# github.com/alicebob/miniredis/v2 v2.40.0
+# github.com/alicebob/miniredis/v2 v2.41.0
 ## explicit; go 1.17
 github.com/alicebob/miniredis/v2
 github.com/alicebob/miniredis/v2/fpconv
@@ -162,7 +162,7 @@ github.com/prometheus/procfs/internal/parsers
 # github.com/rabbitmq/amqp091-go v1.17.0
 ## explicit; go 1.20
 github.com/rabbitmq/amqp091-go
-# github.com/redis/go-redis/v9 v9.24.0
+# github.com/redis/go-redis/v9 v9.24.1
 ## explicit; go 1.26.0
 github.com/redis/go-redis/v9
 github.com/redis/go-redis/v9/auth
