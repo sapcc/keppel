@@ -70,7 +70,7 @@ func (a *API) handleGetOrHeadManifest(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 
-			dbManifest, manifestBytes, err = a.processor().ReplicateManifest(ctx, *account, *repo, reference, tagPolicies, keppel.AuditContext{
+			dbManifest, manifestBytes, err = a.processor().ReplicateManifestAndReferrers(ctx, *account, *repo, reference, tagPolicies, nil, nil, keppel.AuditContext{
 				UserIdentity: authz.UserIdentity,
 				Request:      r,
 			})

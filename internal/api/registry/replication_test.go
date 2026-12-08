@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	imgspecv1 "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/sapcc/go-bits/easypg"
 	"github.com/sapcc/go-bits/httptest"
 	"github.com/sapcc/go-bits/must"
@@ -112,6 +113,78 @@ func TestReplicationImageList(t *testing.T) {
 			}
 		})
 	})
+}
+
+func TestReplicationReferrers(t *testing.T) {
+	for _, strategy := range []string{"on_first_use", "from_external_on_first_use"} {
+		t.Run(strategy, func(t *testing.T) {
+			testWithPrimary(t, nil, func(s1 test.Setup) {
+				image := test.GenerateImage(test.GenerateExampleLayer(1))
+				image.MustUpload(t, s1, fooRepoRef, "latest")
+				subject := image.Manifest
+
+				uploadArtifact := func(subject test.Bytes, contents string) test.Image {
+					artifact := test.GenerateOCIImage(test.OCIArgs{
+						Config:          map[string]any{},
+						ConfigMediaType: imgspecv1.MediaTypeEmptyJSON,
+						SubjectDigest:   subject.Digest,
+					}, test.NewBytes([]byte(contents)))
+					artifact.MustUpload(t, s1, fooRepoRef, "")
+					return artifact
+				}
+				artifact := uploadArtifact(subject, "artifact")
+				uploadArtifact(artifact.Manifest, "nested artifact")
+
+				testWithReplica(t, s1, strategy, func(firstPass bool, s2 test.Setup) {
+					tokenHeaders := s2.GetTokenHeaders(t, "repository:test1/foo:pull")
+					if firstPass {
+						expectManifestExists(t, s2, tokenHeaders, "test1/foo", subject, "latest")
+						return
+					}
+
+					// The referrer must already be available locally after pulling its subject.
+					expectManifestExists(t, s2, tokenHeaders, "test1/foo", artifact.Manifest, "")
+				})
+			})
+		})
+	}
+}
+
+func TestReplicationIndexReferrers(t *testing.T) {
+	for _, strategy := range []string{"on_first_use", "from_external_on_first_use"} {
+		t.Run(strategy, func(t *testing.T) {
+			testWithPrimary(t, nil, func(s1 test.Setup) {
+				image := test.GenerateImage(test.GenerateExampleLayer(1))
+				image.MustUpload(t, s1, fooRepoRef, "")
+				list := test.GenerateImageList(image)
+				list.MustUpload(t, s1, fooRepoRef, "latest")
+
+				uploadArtifact := func(subject test.Bytes, contents string) test.Image {
+					artifact := test.GenerateOCIImage(test.OCIArgs{
+						Config:          map[string]any{},
+						ConfigMediaType: imgspecv1.MediaTypeEmptyJSON,
+						SubjectDigest:   subject.Digest,
+					}, test.NewBytes([]byte(contents)))
+					artifact.MustUpload(t, s1, fooRepoRef, "")
+					return artifact
+				}
+				artifact := uploadArtifact(list.Manifest, "artifact")
+				uploadArtifact(artifact.Manifest, "nested artifact")
+				uploadArtifact(image.Manifest, "child artifact")
+
+				testWithReplica(t, s1, strategy, func(firstPass bool, s2 test.Setup) {
+					tokenHeaders := s2.GetTokenHeaders(t, "repository:test1/foo:pull")
+					if firstPass {
+						expectManifestExists(t, s2, tokenHeaders, "test1/foo", list.Manifest, "latest")
+						return
+					}
+
+					// The referrer must already be available locally after pulling its subject.
+					expectManifestExists(t, s2, tokenHeaders, "test1/foo", artifact.Manifest, "")
+				})
+			})
+		})
+	}
 }
 
 func TestReplicationMissingEntities(t *testing.T) {

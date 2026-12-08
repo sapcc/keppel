@@ -4,9 +4,17 @@
 package client_test
 
 import (
+	"encoding/json"
+	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
 	"testing"
 
+	godigest "github.com/opencontainers/go-digest"
+	imagespecs "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/sapcc/go-bits/must"
 	"go.xyrillian.de/gg/assert"
 	"go.xyrillian.de/gg/pgruntime"
@@ -75,4 +83,108 @@ func TestRepoClientBasic(t *testing.T) {
 		assert.Equal(t, sizeBytes, uint64(len(img.Layers[0].Contents)))
 		assert.Equal(t, string(buf), string(img.Layers[0].Contents))
 	})
+}
+
+func TestRepoClientReferrersPagination(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		link string
+	}{
+		{"query-relative", `<?page=2>; rel="next"`},
+		{"path-relative", `<$PATH?page=2>; rel=next`},
+		{"absolute", `<$ORIGIN$PATH?page=2>; rel="next"`},
+		{"multiple-links", `<?page=0>; rel="prev", <?page=2>; rel="next"`},
+		{"escaped-quote", `<?page=2>; title="a \"quote, still title"; rel="next"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			subject := godigest.FromString("subject")
+			expected := []imagespecs.Descriptor{
+				{Digest: godigest.FromString("first artifact")},
+				{Digest: godigest.FromString("second artifact")},
+			}
+			var requests []string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, r.URL.Path, "/v2/test1/foo/referrers/"+subject.String())
+				assert.Equal(t, r.Header.Get("Authorization"), "Bearer test-token")
+				requests = append(requests, r.URL.RequestURI())
+				page := 0
+				if r.URL.Query().Get("page") == "2" {
+					page = 1
+				} else {
+					w.Header().Set("Link", strings.NewReplacer("$PATH", r.URL.Path, "$ORIGIN", "http://"+r.Host).Replace(tc.link))
+				}
+				w.Header().Set("Content-Type", imagespecs.MediaTypeImageIndex)
+				must.SucceedT(t, json.NewEncoder(w).Encode(imagespecs.Index{
+					SchemaVersion: 2,
+					MediaType:     imagespecs.MediaTypeImageIndex,
+					Manifests:     expected[page : page+1],
+				}))
+			}))
+			defer server.Close()
+			serverURL := must.ReturnT(url.Parse(server.URL))(t)
+			rc := &client.RepoClient{Scheme: serverURL.Scheme, Host: serverURL.Host, RepoName: "test1/foo"}
+			rc.SetToken("test-token")
+
+			actual := must.ReturnT(rc.DownloadReferrers(t.Context(), subject))(t)
+			assert.Equal(t, actual, expected)
+			assert.Equal(t, requests, []string{
+				"/v2/test1/foo/referrers/" + subject.String(),
+				"/v2/test1/foo/referrers/" + subject.String() + "?page=2",
+			})
+		})
+	}
+}
+
+func TestRepoClientReferrersPaginationCycle(t *testing.T) {
+	test.WithRoundTripper(func(tt *test.RoundTripper) {
+		tt.Handlers["registry.example.org"] = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			tt.Handlers["registry.example.org"] = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				t.Error("pagination must not request the same page again")
+				http.Error(w, "repeated page", http.StatusInternalServerError)
+			})
+			w.Header().Set("Link", "<"+r.URL.RequestURI()+">; rel=next")
+			_, err := io.WriteString(w, `{"schemaVersion":2,"manifests":[]}`)
+			must.SucceedT(t, err)
+		})
+		rc := &client.RepoClient{Scheme: "http", Host: "registry.example.org", RepoName: "test1/foo"}
+		_, err := rc.DownloadReferrers(t.Context(), godigest.FromString("subject"))
+		assert.ErrEqual(t, err, fmt.Sprintf("referrers pagination cycle at http://registry.example.org/v2/test1/foo/referrers/%s", godigest.FromString("subject")))
+	})
+}
+
+func TestRepoClientReferrersPaginationCrossOrigin(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Link", `<https://other.example.org/referrers?page=2>; rel="next"`)
+		_, err := io.WriteString(w, `{"schemaVersion":2,"manifests":[]}`)
+		must.SucceedT(t, err)
+	}))
+	defer server.Close()
+	serverURL := must.ReturnT(url.Parse(server.URL))(t)
+	rc := &client.RepoClient{Scheme: serverURL.Scheme, Host: serverURL.Host, RepoName: "test1/foo"}
+	rc.SetToken("test-token")
+
+	_, err := rc.DownloadReferrers(t.Context(), godigest.FromString("subject"))
+	assert.ErrEqual(t, err, "request URL points outside upstream registry: https://other.example.org/referrers?page=2")
+}
+
+func TestRepoClientReferrersPaginationPageErrors(t *testing.T) {
+	for _, status := range []int{http.StatusInternalServerError, http.StatusNotFound} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Query().Get("page") == "2" {
+					http.Error(w, "page failed", status)
+					return
+				}
+				w.Header().Set("Link", `<?page=2>; rel="next"`)
+				_, err := io.WriteString(w, `{"schemaVersion":2,"manifests":[]}`)
+				must.SucceedT(t, err)
+			}))
+			defer server.Close()
+			serverURL := must.ReturnT(url.Parse(server.URL))(t)
+			rc := &client.RepoClient{Scheme: serverURL.Scheme, Host: serverURL.Host, RepoName: "test1/foo"}
+			rc.SetToken("test-token")
+			_, err := rc.DownloadReferrers(t.Context(), godigest.FromString("subject"))
+			assert.ErrEqual(t, err, fmt.Sprintf("during GET %s/v2/test1/foo/referrers/%s?page=2: expected status 200, but got %d %s", server.URL, godigest.FromString("subject"), status, http.StatusText(status)))
+		})
+	}
 }

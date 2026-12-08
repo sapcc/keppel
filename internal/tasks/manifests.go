@@ -149,8 +149,8 @@ var syncManifestCleanupEmptyQuery = sqlext.SimplifyWhitespace(`
 
 // ManifestSyncJob is a jobloop.Job. Each task finds a repository in a replica account where
 // manifests have not been synced for more than an hour, and syncs its manifests.
-// Syncing involves checking with the primary account which manifests have been
-// deleted there, and replicating the deletions on our side.
+// Syncing involves replicating tag changes, manifest deletions, and new referrers
+// of manifests already present in the replica.
 func (j *Janitor) ManifestSyncJob(registerer prometheus.Registerer) jobloop.Job { //nolint:dupl // false positive
 	return (&jobloop.ProducerConsumerJob[models.Repository]{
 		Metadata: jobloop.JobMetadata{
@@ -200,13 +200,47 @@ func (j *Janitor) syncManifestsInReplicaRepo(ctx context.Context, repo models.Re
 		if err != nil {
 			return err
 		}
-		err = j.performTagSync(ctx, account.Reduced(), repo, tagPolicies, syncPayload)
+		discovered := make(map[digest.Digest]bool)
+		err = j.performTagSync(ctx, account.Reduced(), repo, tagPolicies, syncPayload, discovered)
 		if err != nil {
 			return fmt.Errorf("while syncing tags in repo %s: %w", repo.FullName(), err)
 		}
 		err = j.performManifestSync(ctx, account.Reduced(), repo, tagPolicies, syncPayload)
 		if err != nil {
 			return fmt.Errorf("while syncing manifests in repo %s: %w", repo.FullName(), err)
+		}
+		// Sync referrers for all remaining manifests, including those with unchanged tags.
+		manifests, err := models.ManifestStore.SelectWhere(ctx, j.db, `repo_id = $1`, repo.ID).Collect()
+		if err != nil {
+			return fmt.Errorf("cannot list manifests in repo %s: %w", repo.FullName(), err)
+		}
+
+		p := j.processor()
+		var referrers map[digest.Digest][]digest.Digest
+		if syncPayload != nil {
+			referrers = syncPayload.Referrers
+			localDigests := make(map[digest.Digest]bool, len(manifests))
+			for _, manifest := range manifests {
+				localDigests[manifest.Digest] = true
+			}
+			for subject, digests := range referrers {
+				referrers[subject] = slices.DeleteFunc(digests, func(d digest.Digest) bool {
+					return localDigests[d]
+				})
+			}
+		}
+		var errs errext.ErrorSet
+		for _, manifest := range manifests {
+			err := p.ReplicateReferrers(ctx, account.Reduced(), repo.Reduced(), manifest.Digest, tagPolicies, referrers, discovered, keppel.AuditContext{
+				UserIdentity: janitorUserIdentity{TaskName: "manifest-sync"},
+				Request:      janitorDummyRequest,
+			})
+			if err != nil {
+				errs.Add(fmt.Errorf("while syncing referrers of manifest %s in repo %s: %w", manifest.Digest, repo.FullName(), err))
+			}
+		}
+		if !errs.IsEmpty() {
+			return errors.New(errs.Join(", "))
 		}
 	}
 
@@ -285,13 +319,17 @@ func (j *Janitor) getReplicaSyncPayload(ctx context.Context, account models.Acco
 	return client.PerformReplicaSync(ctx, repo.FullName(), keppel.ReplicaSyncPayload{Manifests: manifests})
 }
 
-func (j *Janitor) performTagSync(ctx context.Context, account models.ReducedAccount, repo models.Repository, tagPolicies []keppel.TagPolicy, syncPayload *keppel.ReplicaSyncPayload) error {
+func (j *Janitor) performTagSync(ctx context.Context, account models.ReducedAccount, repo models.Repository, tagPolicies []keppel.TagPolicy, syncPayload *keppel.ReplicaSyncPayload, discovered map[digest.Digest]bool) error {
 	tags, err := models.TagStore.SelectWhere(ctx, j.db, `repo_id = $1`, repo.ID).Collect()
 	if err != nil {
 		return fmt.Errorf("cannot list tags: %w", err)
 	}
 
 	p := j.processor()
+	var referrers map[digest.Digest][]digest.Digest
+	if syncPayload != nil {
+		referrers = syncPayload.Referrers
+	}
 TAG:
 	for _, tag := range tags {
 		// if we have a ReplicaSyncPayload available, use it
@@ -316,9 +354,9 @@ TAG:
 
 		// we want to check if upstream still has the tag, and if it has moved to a
 		// different manifest, replicate that manifest; all of that boils down to
-		// just a ReplicateManifest() call
+		// just a ReplicateManifestAndReferrers() call
 		ref := models.ManifestReference{Tag: tag.Name}
-		_, _, err := p.ReplicateManifest(ctx, account, repo.Reduced(), ref, tagPolicies, keppel.AuditContext{
+		_, _, err := p.ReplicateManifestAndReferrers(ctx, account, repo.Reduced(), ref, tagPolicies, referrers, discovered, keppel.AuditContext{
 			UserIdentity: janitorUserIdentity{TaskName: "tag-sync"},
 			Request:      janitorDummyRequest,
 		})

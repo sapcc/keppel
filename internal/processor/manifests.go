@@ -183,7 +183,7 @@ func (p *Processor) ValidateExistingManifest(ctx context.Context, account models
 	// If we cannot find the manifest and the account is a replication from somewhere else try to get it from there
 	if errors.Is(err, keppel.NotFoundInStorageError{}) && account.IsReplica() {
 		var replicationErr error
-		manifest, manifestBytes, replicationErr = p.ReplicateManifest(ctx, account, repo, models.ManifestReference{Digest: manifest.Digest}, tagPolicies, actx)
+		manifest, manifestBytes, replicationErr = p.ReplicateManifestAndReferrers(ctx, account, repo, models.ManifestReference{Digest: manifest.Digest}, tagPolicies, nil, nil, actx)
 		if replicationErr != nil {
 			return fmt.Errorf("%w (additional error while trying to self-heal by replicating this manifest: %w)", err, replicationErr)
 		}
@@ -199,7 +199,7 @@ func (p *Processor) ValidateExistingManifest(ctx context.Context, account models
 	// If validation fails because a manifest or blob referenced by this manifest is missing,
 	// and the account is being replicated from somewhere else, try to self-heal by re-replicating from upstream.
 	if err != nil && account.IsReplica() && isMissingReferenceError(err) {
-		_, _, replicationErr := p.ReplicateManifest(ctx, account, repo, models.ManifestReference{Digest: manifest.Digest}, tagPolicies, actx)
+		_, _, replicationErr := p.ReplicateManifestAndReferrers(ctx, account, repo, models.ManifestReference{Digest: manifest.Digest}, tagPolicies, nil, nil, actx)
 		if replicationErr != nil {
 			return fmt.Errorf("%w (additional error while trying to self-heal by replicating this manifest: %w)", err, replicationErr)
 		}
@@ -729,7 +729,25 @@ func (e UpstreamManifestMissingError) Unwrap() error {
 	return e.Inner
 }
 
-// ReplicateManifest replicates the manifest from its account's upstream registry.
+// ReplicateManifestAndReferrers replicates a manifest and discovers its referrers.
+// Discovery is best-effort and only performed for the requested manifest.
+// A non-nil referrers map supplies batched peer discovery instead of live listings.
+func (p *Processor) ReplicateManifestAndReferrers(ctx context.Context, account models.ReducedAccount, repo models.ReducedRepository, reference models.ManifestReference, tagPolicies []keppel.TagPolicy, referrers map[digest.Digest][]digest.Digest, discovered map[digest.Digest]bool, actx keppel.AuditContext) (*models.Manifest, []byte, error) {
+	manifest, manifestBytes, err := p.ReplicateManifest(ctx, account, repo, reference, tagPolicies, actx)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	err = p.ReplicateReferrers(ctx, account, repo, manifest.Digest, tagPolicies, referrers, discovered, actx)
+	if err != nil {
+		// Referrer replication is best-effort; manifest sync will retry and report failures.
+		logg.Error("while replicating referrers of manifest %s in repo %s: %s", manifest.Digest, repo.FullName(), err.Error())
+	}
+	return manifest, manifestBytes, nil
+}
+
+// ReplicateManifest replicates the manifest and its required dependencies from
+// its account's upstream registry, without discovering referrers.
 // On success, the manifest's metadata and contents are returned.
 func (p *Processor) ReplicateManifest(ctx context.Context, account models.ReducedAccount, repo models.ReducedRepository, reference models.ManifestReference, tagPolicies []keppel.TagPolicy, actx keppel.AuditContext) (*models.Manifest, []byte, error) {
 	// when replicating from another Keppel, include a hint about the type of requesting user
@@ -804,7 +822,68 @@ func (p *Processor) ReplicateManifest(ctx context.Context, account models.Reduce
 		Contents:  manifestBytes,
 		PushedAt:  p.timeNow(),
 	}, tagPolicies, actx)
-	return manifest, manifestBytes, err
+	if err != nil {
+		return nil, nil, err
+	}
+
+	return manifest, manifestBytes, nil
+}
+
+// ReplicateReferrers discovers and replicates missing manifests whose Subject
+// points to a manifest already stored in this repository.
+// A non-nil referrers map supplies batched peer discovery instead of live listings.
+// discovered optionally tracks completed discovery within a single repository sync.
+func (p *Processor) ReplicateReferrers(ctx context.Context, account models.ReducedAccount, repo models.ReducedRepository, subjectDigest digest.Digest, tagPolicies []keppel.TagPolicy, referrers map[digest.Digest][]digest.Digest, discovered map[digest.Digest]bool, actx keppel.AuditContext) error {
+	if discovered[subjectDigest] {
+		return nil
+	}
+
+	var referrerDigests []digest.Digest
+	if referrers != nil {
+		referrerDigests = referrers[subjectDigest]
+	} else {
+		discoveryCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+
+		c, err := p.getRepoClientForUpstream(discoveryCtx, account, repo)
+		if err != nil {
+			return err
+		}
+		descriptors, err := c.DownloadReferrers(discoveryCtx, subjectDigest)
+		if err != nil {
+			return fmt.Errorf("cannot list referrers of manifest %s in repo %s: %w", subjectDigest, repo.FullName(), err)
+		}
+		for _, desc := range descriptors {
+			referrerDigests = append(referrerDigests, desc.Digest)
+		}
+	}
+
+	var errs errext.ErrorSet
+	for _, referrerDigest := range referrerDigests {
+		_, err := keppel.FindManifest(ctx, p.db, repo, referrerDigest)
+		if errors.Is(err, sql.ErrNoRows) {
+			ref := models.ManifestReference{Digest: referrerDigest}
+			_, _, err = p.ReplicateManifest(ctx, account, repo, ref, tagPolicies, actx)
+			// A referrer may be deleted after discovery, do not fail the entire replication just because of that
+			if err404, ok := errext.As[UpstreamManifestMissingError](err); ok && err404.Ref == ref {
+				continue
+			}
+		}
+		if err != nil {
+			if rerr, ok := errext.As[*keppel.RegistryV2Error](err); ok && rerr.Code == keppel.ErrManifestInvalid {
+				logg.Error("while replicating referrer %s in repo %s: %s", referrerDigest, repo.FullName(), err.Error())
+				continue
+			}
+			errs.Add(fmt.Errorf("while replicating referrer %s: %w", referrerDigest, err))
+		}
+	}
+	if !errs.IsEmpty() {
+		return errors.New(errs.Join(", "))
+	}
+	if discovered != nil {
+		discovered[subjectDigest] = true
+	}
+	return nil
 }
 
 // CheckManifestOnPrimary checks if the given manifest exists on its account's

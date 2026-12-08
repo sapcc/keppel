@@ -59,6 +59,7 @@ func (t *RoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, req)
 	resp := w.Result()
+	resp.Request = req
 
 	// in practice, most HTTP handlers for GET/HEAD requests write into the
 	// response body regardless of whether the method was GET or HEAD; strip the

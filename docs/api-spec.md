@@ -201,6 +201,11 @@ at both ends of the regex, and need not be added explicitly.
 
 This section describes the different possible configurations for `accounts[].replication`.
 
+Keppel discovers referrers (such as signatures and attestations) through the upstream registry's OCI referrers API.
+The referrers-tag fallback is not supported: If the upstream referrers API returns HTTP 404, Keppel treats the referrers
+list as empty instead of fetching the referrers-tag index. Referrers available only through this fallback are therefore
+not replicated, either during initial replication or during later synchronization.
+
 #### Strategy: `on_first_use`
 
 When an authorized user pulls a manifest which does not exist in this registry yet, the same manifest will be queried in

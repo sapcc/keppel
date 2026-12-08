@@ -188,6 +188,400 @@ func TestManifestValidationJobError(t *testing.T) {
 ////////////////////////////////////////////////////////////////////////////////
 // tests for ManifestSyncJob
 
+func TestManifestSyncReferrersPeerBatch(t *testing.T) {
+	test.WithRoundTripper(func(tt *test.RoundTripper) {
+		_, s1 := setup(t)
+		j2, s2 := setupReplica(t, s1, "on_first_use")
+		tr, _ := easypg.NewTracker(t, s2.DB.DB)
+		syncJob := j2.ManifestSyncJob(s2.Registry)
+
+		image := test.GenerateImage(test.GenerateExampleLayer(1))
+		image.MustUpload(t, s1, fooRepoRef, "")
+		s2.RespondTo(t.Context(), "GET /v2/test1/foo/manifests/"+image.Manifest.Digest.String(),
+			httptest.WithHeaders(s2.GetTokenHeaders(t, "repository:test1/foo:pull")),
+		).ExpectBody(t, http.StatusOK, image.Manifest.Contents)
+		_ = tr.DBChanges()
+
+		// Peer sync must use the batch response, even when it contains no referrers.
+		upstream := tt.Handlers["registry.example.org"]
+		tt.Handlers["registry.example.org"] = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.Contains(r.URL.Path, "/referrers/") {
+				t.Error("peer sync should use batched referrers instead of individual listings")
+				http.Error(w, "individual listing disabled", http.StatusServiceUnavailable)
+				return
+			}
+			upstream.ServeHTTP(w, r)
+		})
+		must.SucceedT(t, syncJob.ProcessOne(s2.Ctx))
+		tr.DBChanges().AssertEqualf(`
+			UPDATE repos SET next_manifest_sync_at = %d WHERE id = 1 AND account_name = 'test1' AND name = 'foo';
+		`, s2.Clock.Now().Add(1*time.Hour).Unix())
+
+		// Upload after the subject pull so that only background sync can discover this artifact.
+		artifact := test.GenerateOCIImage(test.OCIArgs{
+			Config:          map[string]any{},
+			ConfigMediaType: imgspecv1.MediaTypeEmptyJSON,
+			SubjectDigest:   image.Manifest.Digest,
+		}, test.NewBytes([]byte("artifact")))
+		artifact.MustUpload(t, s1, fooRepoRef, "")
+
+		s1.Clock.StepBy(7 * time.Hour)
+		must.SucceedT(t, syncJob.ProcessOne(s2.Ctx))
+		tr.DBChanges().AssertEqualf(`
+			INSERT INTO blob_mounts (blob_id, repo_id) VALUES (3, 1);
+			INSERT INTO blob_mounts (blob_id, repo_id) VALUES (4, 1);
+			INSERT INTO blobs (id, account_name, digest, size_bytes, storage_id, pushed_at, media_type, next_validation_at) VALUES (3, 'test1', '%[1]s', 2, '%[8]s', %[9]d, 'application/vnd.oci.empty.v1+json', %[11]d);
+			INSERT INTO blobs (id, account_name, digest, size_bytes, storage_id, pushed_at, media_type, next_validation_at) VALUES (4, 'test1', '%[2]s', %[3]d, '', 0, 'application/octet-stream', 0);
+			INSERT INTO manifest_blob_refs (repo_id, digest, blob_id) VALUES (1, '%[4]s', 3);
+			INSERT INTO manifest_blob_refs (repo_id, digest, blob_id) VALUES (1, '%[4]s', 4);
+			INSERT INTO manifest_contents (repo_id, digest, content) VALUES (1, '%[4]s', '%[5]s');
+			INSERT INTO manifests (repo_id, digest, media_type, size_bytes, pushed_at, next_validation_at, artifact_type, subject_digest) VALUES (1, '%[4]s', 'application/vnd.oci.image.manifest.v1+json', %[6]d, %[9]d, %[10]d, 'application/vnd.oci.empty.v1+json', '%[7]s');
+			UPDATE repos SET next_manifest_sync_at = %[12]d WHERE id = 1 AND account_name = 'test1' AND name = 'foo';
+			INSERT INTO trivy_security_info (repo_id, digest, vuln_status, message, next_check_at) VALUES (1, '%[4]s', 'Pending', '', %[9]d);
+		`,
+			artifact.Config.Digest, artifact.Layers[0].Digest, len(artifact.Layers[0].Contents),
+			artifact.Manifest.Digest, string(artifact.Manifest.Contents), artifact.SizeBytes(), image.Manifest.Digest,
+			test.StorageIDForNthCall(2), s2.Clock.Now().Unix(),
+			s2.Clock.Now().Add(models.ManifestValidationInterval).Unix(),
+			s2.Clock.Now().Add(models.BlobValidationInterval).Unix(),
+			s2.Clock.Now().Add(1*time.Hour).Unix(),
+		)
+	})
+}
+
+func TestManifestSyncReferrersExternalUntagged(t *testing.T) {
+	test.WithRoundTripper(func(tt *test.RoundTripper) {
+		_, s1 := setup(t)
+		j2, s2 := setupReplica(t, s1, "from_external_on_first_use")
+		tr, _ := easypg.NewTracker(t, s2.DB.DB)
+		syncJob := j2.ManifestSyncJob(s2.Registry)
+
+		image := test.GenerateImage(test.GenerateExampleLayer(1))
+		image.MustUpload(t, s1, fooRepoRef, "")
+		s2.RespondTo(t.Context(), "GET /v2/test1/foo/manifests/"+image.Manifest.Digest.String(),
+			httptest.WithHeaders(s2.GetTokenHeaders(t, "repository:test1/foo:pull")),
+		).ExpectBody(t, http.StatusOK, image.Manifest.Contents)
+		_ = tr.DBChanges()
+
+		// Upload after the subject pull so that only background sync can discover this artifact.
+		artifact := test.GenerateOCIImage(test.OCIArgs{
+			Config:          map[string]any{},
+			ConfigMediaType: imgspecv1.MediaTypeEmptyJSON,
+			SubjectDigest:   image.Manifest.Digest,
+		}, test.NewBytes([]byte("artifact")))
+		artifact.MustUpload(t, s1, fooRepoRef, "")
+
+		// Newly replicated referrers must not themselves be discovered in the same sync.
+		upstream := tt.Handlers["registry.example.org"]
+		tt.Handlers["registry.example.org"] = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/v2/test1/foo/referrers/"+artifact.Manifest.Digest.String() {
+				t.Error("newly replicated referrers must not themselves be discovered")
+				http.Error(w, "upstream request failed", http.StatusServiceUnavailable)
+				return
+			}
+			upstream.ServeHTTP(w, r)
+		})
+
+		// The ManifestSyncJob should discover the referrers
+		s1.Clock.StepBy(7 * time.Hour)
+		must.SucceedT(t, syncJob.ProcessOne(s2.Ctx))
+		tr.DBChanges().AssertEqualf(`
+			INSERT INTO blob_mounts (blob_id, repo_id) VALUES (3, 1);
+			INSERT INTO blob_mounts (blob_id, repo_id) VALUES (4, 1);
+			INSERT INTO blobs (id, account_name, digest, size_bytes, storage_id, pushed_at, media_type, next_validation_at) VALUES (3, 'test1', '%[1]s', 2, '%[8]s', %[9]d, 'application/vnd.oci.empty.v1+json', %[11]d);
+			INSERT INTO blobs (id, account_name, digest, size_bytes, storage_id, pushed_at, media_type, next_validation_at) VALUES (4, 'test1', '%[2]s', %[3]d, '', 0, 'application/octet-stream', 0);
+			INSERT INTO manifest_blob_refs (repo_id, digest, blob_id) VALUES (1, '%[4]s', 3);
+			INSERT INTO manifest_blob_refs (repo_id, digest, blob_id) VALUES (1, '%[4]s', 4);
+			INSERT INTO manifest_contents (repo_id, digest, content) VALUES (1, '%[4]s', '%[5]s');
+			INSERT INTO manifests (repo_id, digest, media_type, size_bytes, pushed_at, next_validation_at, artifact_type, subject_digest) VALUES (1, '%[4]s', 'application/vnd.oci.image.manifest.v1+json', %[6]d, %[9]d, %[10]d, 'application/vnd.oci.empty.v1+json', '%[7]s');
+			UPDATE repos SET next_manifest_sync_at = %[12]d WHERE id = 1 AND account_name = 'test1' AND name = 'foo';
+			INSERT INTO trivy_security_info (repo_id, digest, vuln_status, message, next_check_at) VALUES (1, '%[4]s', 'Pending', '', %[9]d);
+		`,
+			artifact.Config.Digest, artifact.Layers[0].Digest, len(artifact.Layers[0].Contents),
+			artifact.Manifest.Digest, string(artifact.Manifest.Contents), artifact.SizeBytes(), image.Manifest.Digest,
+			test.StorageIDForNthCall(2), s2.Clock.Now().Unix(),
+			s2.Clock.Now().Add(models.ManifestValidationInterval).Unix(),
+			s2.Clock.Now().Add(models.BlobValidationInterval).Unix(),
+			s2.Clock.Now().Add(1*time.Hour).Unix(),
+		)
+		// Only a later sync lists the artifact's own referrers. A listing failure must retain it and schedule a retry.
+		tt.Handlers["registry.example.org"] = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/v2/test1/foo/referrers/"+artifact.Manifest.Digest.String() {
+				http.Error(w, "upstream request failed", http.StatusServiceUnavailable)
+				return
+			}
+			upstream.ServeHTTP(w, r)
+		})
+		s1.Clock.StepBy(7 * time.Hour)
+		err := syncJob.ProcessOne(s2.Ctx)
+		assert.ErrEqual(t, err, fmt.Sprintf("while syncing referrers of manifest %[1]s in repo test1/foo: cannot list referrers of manifest %[1]s in repo test1/foo: during GET https://registry.example.org/v2/test1/foo/referrers/%[1]s: expected status 200, but got 503 Service Unavailable", artifact.Manifest.Digest))
+		tr.DBChanges().AssertEqualf(`
+			UPDATE repos SET next_manifest_sync_at = %d WHERE id = 1 AND account_name = 'test1' AND name = 'foo';
+		`, s2.Clock.Now().Add(5*time.Minute).Unix())
+	})
+}
+
+func TestManifestSyncReferrersExternalTaggedDeduplication(t *testing.T) {
+	test.WithRoundTripper(func(tt *test.RoundTripper) {
+		_, s1 := setup(t)
+		j2, s2 := setupReplica(t, s1, "from_external_on_first_use")
+		tr, _ := easypg.NewTracker(t, s2.DB.DB)
+		syncJob := j2.ManifestSyncJob(s2.Registry)
+
+		// Two tags point to the same subject; referrer discovery must run only once per digest.
+		image := test.GenerateImage(test.GenerateExampleLayer(1))
+		for _, tag := range []string{"latest", "other"} {
+			image.MustUpload(t, s1, fooRepoRef, tag)
+			s2.RespondTo(t.Context(), "GET /v2/test1/foo/manifests/"+tag,
+				httptest.WithHeaders(s2.GetTokenHeaders(t, "repository:test1/foo:pull")),
+			).ExpectBody(t, http.StatusOK, image.Manifest.Contents)
+		}
+		_ = tr.DBChanges()
+
+		// Upload after the subject pulls so that only background sync can discover this artifact.
+		artifact := test.GenerateOCIImage(test.OCIArgs{
+			Config:          map[string]any{},
+			ConfigMediaType: imgspecv1.MediaTypeEmptyJSON,
+			SubjectDigest:   image.Manifest.Digest,
+		}, test.NewBytes([]byte("artifact")))
+		artifact.MustUpload(t, s1, fooRepoRef, "")
+
+		listedSubjects := make(map[string]bool)
+		upstream := tt.Handlers["registry.example.org"]
+		tt.Handlers["registry.example.org"] = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.Contains(r.URL.Path, "/referrers/") && r.Header.Get("Authorization") != "" {
+				if listedSubjects[r.URL.Path] {
+					t.Error("sync must not list a subject's referrers twice")
+				}
+				listedSubjects[r.URL.Path] = true
+			}
+			upstream.ServeHTTP(w, r)
+		})
+
+		// Tag sync discovers the artifact
+		s1.Clock.StepBy(7 * time.Hour)
+		must.SucceedT(t, syncJob.ProcessOne(s2.Ctx))
+		tr.DBChanges().AssertEqualf(`
+			INSERT INTO blob_mounts (blob_id, repo_id) VALUES (3, 1);
+			INSERT INTO blob_mounts (blob_id, repo_id) VALUES (4, 1);
+			INSERT INTO blobs (id, account_name, digest, size_bytes, storage_id, pushed_at, media_type, next_validation_at) VALUES (3, 'test1', '%[1]s', 2, '%[8]s', %[9]d, 'application/vnd.oci.empty.v1+json', %[11]d);
+			INSERT INTO blobs (id, account_name, digest, size_bytes, storage_id, pushed_at, media_type, next_validation_at) VALUES (4, 'test1', '%[2]s', %[3]d, '', 0, 'application/octet-stream', 0);
+			INSERT INTO manifest_blob_refs (repo_id, digest, blob_id) VALUES (1, '%[4]s', 3);
+			INSERT INTO manifest_blob_refs (repo_id, digest, blob_id) VALUES (1, '%[4]s', 4);
+			INSERT INTO manifest_contents (repo_id, digest, content) VALUES (1, '%[4]s', '%[5]s');
+			INSERT INTO manifests (repo_id, digest, media_type, size_bytes, pushed_at, next_validation_at, artifact_type, subject_digest) VALUES (1, '%[4]s', 'application/vnd.oci.image.manifest.v1+json', %[6]d, %[9]d, %[10]d, 'application/vnd.oci.empty.v1+json', '%[7]s');
+			UPDATE manifests SET next_validation_at = %[10]d WHERE repo_id = 1 AND digest = '%[7]s';
+			UPDATE repos SET next_manifest_sync_at = %[12]d WHERE id = 1 AND account_name = 'test1' AND name = 'foo';
+			INSERT INTO trivy_security_info (repo_id, digest, vuln_status, message, next_check_at) VALUES (1, '%[4]s', 'Pending', '', %[9]d);
+		`,
+			artifact.Config.Digest, artifact.Layers[0].Digest, len(artifact.Layers[0].Contents),
+			artifact.Manifest.Digest, string(artifact.Manifest.Contents), artifact.SizeBytes(), image.Manifest.Digest,
+			test.StorageIDForNthCall(2), s2.Clock.Now().Unix(),
+			s2.Clock.Now().Add(models.ManifestValidationInterval).Unix(),
+			s2.Clock.Now().Add(models.BlobValidationInterval).Unix(),
+			s2.Clock.Now().Add(1*time.Hour).Unix(),
+		)
+		assert.Equal(t, listedSubjects, map[string]bool{
+			"/v2/test1/foo/referrers/" + image.Manifest.Digest.String():    true,
+			"/v2/test1/foo/referrers/" + artifact.Manifest.Digest.String(): true,
+		})
+
+		// Deduplication is scoped to one sync; a later sync must discover both subjects again.
+		clear(listedSubjects)
+		s1.Clock.StepBy(7 * time.Hour)
+		must.SucceedT(t, syncJob.ProcessOne(s2.Ctx))
+		tr.DBChanges().AssertEqualf(`
+			UPDATE manifests SET next_validation_at = %d WHERE repo_id = 1 AND digest = '%s';
+			UPDATE repos SET next_manifest_sync_at = %d WHERE id = 1 AND account_name = 'test1' AND name = 'foo';
+		`, s2.Clock.Now().Add(models.ManifestValidationInterval).Unix(), image.Manifest.Digest,
+			s2.Clock.Now().Add(1*time.Hour).Unix())
+		assert.Equal(t, listedSubjects, map[string]bool{
+			"/v2/test1/foo/referrers/" + image.Manifest.Digest.String():    true,
+			"/v2/test1/foo/referrers/" + artifact.Manifest.Digest.String(): true,
+		})
+	})
+}
+
+func TestManifestSyncReferrersDownloadFailure(t *testing.T) {
+	test.WithRoundTripper(func(tt *test.RoundTripper) {
+		_, s1 := setup(t)
+		j2, s2 := setupReplica(t, s1, "on_first_use")
+		tr, _ := easypg.NewTracker(t, s2.DB.DB)
+		image := test.GenerateImage(test.GenerateExampleLayer(1))
+		image.MustUpload(t, s1, fooRepoRef, "latest")
+		uploadArtifact := func(subject test.Bytes, contents string) test.Image {
+			artifact := test.GenerateOCIImage(test.OCIArgs{
+				Config:          map[string]any{},
+				ConfigMediaType: imgspecv1.MediaTypeEmptyJSON,
+				SubjectDigest:   subject.Digest,
+			}, test.NewBytes([]byte(contents)))
+			artifact.MustUpload(t, s1, fooRepoRef, "")
+			return artifact
+		}
+		artifact := uploadArtifact(image.Manifest, "artifact")
+
+		upstream := tt.Handlers["registry.example.org"]
+		tt.Handlers["registry.example.org"] = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/v2/test1/foo/manifests/"+artifact.Manifest.Digest.String() {
+				http.Error(w, "upstream request failed", http.StatusServiceUnavailable)
+				return
+			}
+			upstream.ServeHTTP(w, r)
+		})
+		s2.RespondTo(t.Context(), "GET /v2/test1/foo/manifests/latest",
+			httptest.WithHeaders(s2.GetTokenHeaders(t, "repository:test1/foo:pull")),
+		).ExpectBody(t, http.StatusOK, image.Manifest.Contents)
+
+		// A failed referrer must not prevent replicating another referrer of the same subject.
+		siblingArtifact := uploadArtifact(image.Manifest, "sibling artifact")
+		// It must not prevent syncing unrelated subjects either.
+		otherImage := test.GenerateImage(test.GenerateExampleLayer(2))
+		otherImage.MustUpload(t, s1, fooRepoRef, "")
+		s2.RespondTo(t.Context(), "GET /v2/test1/foo/manifests/"+otherImage.Manifest.Digest.String(),
+			httptest.WithHeaders(s2.GetTokenHeaders(t, "repository:test1/foo:pull")),
+		).ExpectBody(t, http.StatusOK, otherImage.Manifest.Contents)
+		otherArtifact := uploadArtifact(otherImage.Manifest, "sibling artifact")
+
+		_ = tr.DBChanges()
+		err := j2.ManifestSyncJob(s2.Registry).ProcessOne(s2.Ctx)
+		assert.ErrEqual(t, err, fmt.Sprintf("while syncing referrers of manifest %[1]s in repo test1/foo: while replicating referrer %[2]s: during GET https://registry.example.org/v2/test1/foo/manifests/%[2]s: expected status 200, but got 503 Service Unavailable", image.Manifest.Digest, artifact.Manifest.Digest))
+		tr.DBChanges().AssertEqualf(`
+			INSERT INTO blob_mounts (blob_id, repo_id) VALUES (5, 1);
+			INSERT INTO blob_mounts (blob_id, repo_id) VALUES (6, 1);
+			INSERT INTO blobs (id, account_name, digest, size_bytes, storage_id, pushed_at, media_type, next_validation_at) VALUES (5, 'test1', '%[1]s', 2, '%[2]s', 0, 'application/vnd.oci.empty.v1+json', 604800);
+			INSERT INTO blobs (id, account_name, digest, size_bytes, storage_id, pushed_at, media_type, next_validation_at) VALUES (6, 'test1', '%[3]s', %[4]d, '', 0, 'application/octet-stream', 0);
+			INSERT INTO manifest_blob_refs (repo_id, digest, blob_id) VALUES (1, '%[5]s', 5);
+			INSERT INTO manifest_blob_refs (repo_id, digest, blob_id) VALUES (1, '%[5]s', 6);
+			INSERT INTO manifest_blob_refs (repo_id, digest, blob_id) VALUES (1, '%[9]s', 5);
+			INSERT INTO manifest_blob_refs (repo_id, digest, blob_id) VALUES (1, '%[9]s', 6);
+			INSERT INTO manifest_contents (repo_id, digest, content) VALUES (1, '%[5]s', '%[6]s');
+			INSERT INTO manifest_contents (repo_id, digest, content) VALUES (1, '%[9]s', '%[10]s');
+			INSERT INTO manifests (repo_id, digest, media_type, size_bytes, pushed_at, next_validation_at, artifact_type, subject_digest) VALUES (1, '%[5]s', 'application/vnd.oci.image.manifest.v1+json', %[7]d, 0, 86400, 'application/vnd.oci.empty.v1+json', '%[8]s');
+			INSERT INTO manifests (repo_id, digest, media_type, size_bytes, pushed_at, next_validation_at, artifact_type, subject_digest) VALUES (1, '%[9]s', 'application/vnd.oci.image.manifest.v1+json', %[11]d, 0, 86400, 'application/vnd.oci.empty.v1+json', '%[12]s');
+			UPDATE repos SET next_manifest_sync_at = %[13]d WHERE id = 1 AND account_name = 'test1' AND name = 'foo';
+			INSERT INTO trivy_security_info (repo_id, digest, vuln_status, message, next_check_at) VALUES (1, '%[5]s', 'Pending', '', 0);
+			INSERT INTO trivy_security_info (repo_id, digest, vuln_status, message, next_check_at) VALUES (1, '%[9]s', 'Pending', '', 0);
+		`,
+			siblingArtifact.Config.Digest, test.StorageIDForNthCall(3),
+			siblingArtifact.Layers[0].Digest, len(siblingArtifact.Layers[0].Contents),
+			otherArtifact.Manifest.Digest, string(otherArtifact.Manifest.Contents), otherArtifact.SizeBytes(), otherImage.Manifest.Digest,
+			siblingArtifact.Manifest.Digest, string(siblingArtifact.Manifest.Contents), siblingArtifact.SizeBytes(), image.Manifest.Digest,
+			s2.Clock.Now().Add(5*time.Minute).Unix(),
+		)
+	})
+}
+
+func TestManifestSyncReferrersListingFailure(t *testing.T) {
+	test.WithRoundTripper(func(tt *test.RoundTripper) {
+		_, s1 := setup(t)
+		j2, s2 := setupReplica(t, s1, "from_external_on_first_use")
+		tr, _ := easypg.NewTracker(t, s2.DB.DB)
+		image := test.GenerateImage(test.GenerateExampleLayer(1))
+		image.MustUpload(t, s1, fooRepoRef, "latest")
+
+		// Referrer listings fail persistently, but authentication and manifest downloads still work.
+		upstream := tt.Handlers["registry.example.org"]
+		tt.Handlers["registry.example.org"] = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/v2/test1/foo/referrers/"+image.Manifest.Digest.String() && r.Header.Get("Authorization") != "" {
+				http.Error(w, "upstream request failed", http.StatusServiceUnavailable)
+				return
+			}
+			upstream.ServeHTTP(w, r)
+		})
+		// A failed listing must not fail the interactive subject pull.
+		s2.RespondTo(t.Context(), "GET /v2/test1/foo/manifests/latest",
+			httptest.WithHeaders(s2.GetTokenHeaders(t, "repository:test1/foo:pull")),
+		).ExpectBody(t, http.StatusOK, image.Manifest.Contents)
+
+		// The listing failure must not prevent syncing referrers of unrelated subjects.
+		otherImage := test.GenerateImage(test.GenerateExampleLayer(2))
+		otherImage.MustUpload(t, s1, fooRepoRef, "")
+		s2.RespondTo(t.Context(), "GET /v2/test1/foo/manifests/"+otherImage.Manifest.Digest.String(),
+			httptest.WithHeaders(s2.GetTokenHeaders(t, "repository:test1/foo:pull")),
+		).ExpectBody(t, http.StatusOK, otherImage.Manifest.Contents)
+		// Upload after the subject pull so that only background sync can discover this artifact.
+		otherArtifact := test.GenerateOCIImage(test.OCIArgs{
+			Config:          map[string]any{},
+			ConfigMediaType: imgspecv1.MediaTypeEmptyJSON,
+			SubjectDigest:   otherImage.Manifest.Digest,
+		}, test.NewBytes([]byte("other artifact")))
+		otherArtifact.MustUpload(t, s1, fooRepoRef, "")
+
+		_ = tr.DBChanges() // discard initial subject pulls
+		// Sync reports the persistent failure, replicates the unrelated artifact, and schedules a retry.
+		err := j2.ManifestSyncJob(s2.Registry).ProcessOne(s2.Ctx)
+		assert.ErrEqual(t, err, fmt.Sprintf("while syncing referrers of manifest %[1]s in repo test1/foo: cannot list referrers of manifest %[1]s in repo test1/foo: during GET https://registry.example.org/v2/test1/foo/referrers/%[1]s: expected status 200, but got 503 Service Unavailable", image.Manifest.Digest))
+		tr.DBChanges().AssertEqualf(`
+					INSERT INTO blob_mounts (blob_id, repo_id) VALUES (5, 1);
+					INSERT INTO blob_mounts (blob_id, repo_id) VALUES (6, 1);
+					INSERT INTO blobs (id, account_name, digest, size_bytes, storage_id, pushed_at, media_type, next_validation_at) VALUES (5, 'test1', '%[1]s', 2, '%[8]s', 0, 'application/vnd.oci.empty.v1+json', 604800);
+					INSERT INTO blobs (id, account_name, digest, size_bytes, storage_id, pushed_at, media_type, next_validation_at) VALUES (6, 'test1', '%[2]s', %[3]d, '', 0, 'application/octet-stream', 0);
+					INSERT INTO manifest_blob_refs (repo_id, digest, blob_id) VALUES (1, '%[4]s', 5);
+					INSERT INTO manifest_blob_refs (repo_id, digest, blob_id) VALUES (1, '%[4]s', 6);
+					INSERT INTO manifest_contents (repo_id, digest, content) VALUES (1, '%[4]s', '%[5]s');
+					INSERT INTO manifests (repo_id, digest, media_type, size_bytes, pushed_at, next_validation_at, artifact_type, subject_digest) VALUES (1, '%[4]s', 'application/vnd.oci.image.manifest.v1+json', %[6]d, 0, 86400, 'application/vnd.oci.empty.v1+json', '%[7]s');
+					UPDATE repos SET next_manifest_sync_at = %[9]d WHERE id = 1 AND account_name = 'test1' AND name = 'foo';
+					INSERT INTO trivy_security_info (repo_id, digest, vuln_status, message, next_check_at) VALUES (1, '%[4]s', 'Pending', '', 0);
+				`,
+			otherArtifact.Config.Digest, otherArtifact.Layers[0].Digest, len(otherArtifact.Layers[0].Contents),
+			otherArtifact.Manifest.Digest, string(otherArtifact.Manifest.Contents), otherArtifact.SizeBytes(), otherImage.Manifest.Digest,
+			test.StorageIDForNthCall(3), s2.Clock.Now().Add(5*time.Minute).Unix(),
+		)
+	})
+}
+
+func TestManifestSyncReferrersTransientListing(t *testing.T) {
+	test.WithRoundTripper(func(tt *test.RoundTripper) {
+		_, s1 := setup(t)
+		j2, s2 := setupReplica(t, s1, "from_external_on_first_use")
+		tr, _ := easypg.NewTracker(t, s2.DB.DB)
+		image := test.GenerateImage(test.GenerateExampleLayer(1))
+		image.MustUpload(t, s1, fooRepoRef, "latest")
+		s2.RespondTo(t.Context(), "GET /v2/test1/foo/manifests/latest",
+			httptest.WithHeaders(s2.GetTokenHeaders(t, "repository:test1/foo:pull")),
+		).ExpectBody(t, http.StatusOK, image.Manifest.Contents)
+		_ = tr.DBChanges()
+
+		// Upload after the subject pull so that only background sync can discover this artifact.
+		artifact := test.GenerateOCIImage(test.OCIArgs{
+			Config:          map[string]any{},
+			ConfigMediaType: imgspecv1.MediaTypeEmptyJSON,
+			SubjectDigest:   image.Manifest.Digest,
+		}, test.NewBytes([]byte("artifact")))
+		artifact.MustUpload(t, s1, fooRepoRef, "")
+
+		upstream := tt.Handlers["registry.example.org"]
+		failListing := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/v2/test1/foo/referrers/"+image.Manifest.Digest.String() && r.Header.Get("Authorization") != "" {
+				tt.Handlers["registry.example.org"] = upstream
+				http.Error(w, "upstream request failed", http.StatusServiceUnavailable)
+				return
+			}
+			upstream.ServeHTTP(w, r)
+		})
+
+		// Tag sync fails to list, but the dedicated referrer phase retries successfully.
+		tt.Handlers["registry.example.org"] = failListing
+		must.SucceedT(t, j2.ManifestSyncJob(s2.Registry).ProcessOne(s2.Ctx))
+		tr.DBChanges().AssertEqualf(`
+			INSERT INTO blob_mounts (blob_id, repo_id) VALUES (3, 1);
+			INSERT INTO blob_mounts (blob_id, repo_id) VALUES (4, 1);
+			INSERT INTO blobs (id, account_name, digest, size_bytes, storage_id, pushed_at, media_type, next_validation_at) VALUES (3, 'test1', '%[1]s', 2, '%[8]s', 0, 'application/vnd.oci.empty.v1+json', 604800);
+			INSERT INTO blobs (id, account_name, digest, size_bytes, storage_id, pushed_at, media_type, next_validation_at) VALUES (4, 'test1', '%[2]s', %[3]d, '', 0, 'application/octet-stream', 0);
+			INSERT INTO manifest_blob_refs (repo_id, digest, blob_id) VALUES (1, '%[4]s', 3);
+			INSERT INTO manifest_blob_refs (repo_id, digest, blob_id) VALUES (1, '%[4]s', 4);
+			INSERT INTO manifest_contents (repo_id, digest, content) VALUES (1, '%[4]s', '%[5]s');
+			INSERT INTO manifests (repo_id, digest, media_type, size_bytes, pushed_at, next_validation_at, artifact_type, subject_digest) VALUES (1, '%[4]s', 'application/vnd.oci.image.manifest.v1+json', %[6]d, 0, 86400, 'application/vnd.oci.empty.v1+json', '%[7]s');
+			UPDATE repos SET next_manifest_sync_at = %[9]d WHERE id = 1 AND account_name = 'test1' AND name = 'foo';
+			INSERT INTO trivy_security_info (repo_id, digest, vuln_status, message, next_check_at) VALUES (1, '%[4]s', 'Pending', '', 0);
+		`,
+			artifact.Config.Digest, artifact.Layers[0].Digest, len(artifact.Layers[0].Contents),
+			artifact.Manifest.Digest, string(artifact.Manifest.Contents), artifact.SizeBytes(), image.Manifest.Digest,
+			test.StorageIDForNthCall(2), s2.Clock.Now().Add(1*time.Hour).Unix(),
+		)
+	})
+}
+
 func TestManifestSyncJob(t *testing.T) {
 	ctx := t.Context()
 
