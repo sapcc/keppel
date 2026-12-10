@@ -7,6 +7,13 @@ SPDX-License-Identifier: Apache-2.0
 
 When cutting a new version, update the version string in `version.go`.
 
+# v2.2.3 (2026-12-03)
+
+Changes:
+
+- Remove most transitive library dependencies.
+- Bumped all dependencies to their latest versions.
+
 # v2.2.2 (2026-11-10)
 
 Changes:
