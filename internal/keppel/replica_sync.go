@@ -15,6 +15,8 @@ import (
 // internal/api/peer and internal/tasks.)
 type ReplicaSyncPayload struct {
 	Manifests []ManifestForSync `json:"manifests"`
+	// Referrers contains all known subject/referrer relationships in the repository.
+	Referrers map[digest.Digest][]digest.Digest `json:"referrers,omitzero"`
 }
 
 // ManifestForSync represents a manifest in the _sync_replica API endpoint.

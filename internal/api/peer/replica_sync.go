@@ -138,22 +138,26 @@ func (a *API) handleSyncReplica(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var manifests []keppel.ManifestForSync
-	query = `SELECT digest FROM manifests WHERE repo_id = $1`
+	referrers := make(map[digest.Digest][]digest.Digest)
+	query = `SELECT digest, subject_digest FROM manifests WHERE repo_id = $1`
 	err = sqlext.ForeachRow(a.db, query, []any{repo.ID}, func(rows *sql.Rows) error {
-		var digest digest.Digest
-		err = rows.Scan(&digest)
+		var manifestDigest, subjectDigest digest.Digest
+		err = rows.Scan(&manifestDigest, &subjectDigest)
 		if err != nil {
 			return err
 		}
 		manifests = append(manifests, keppel.ManifestForSync{
-			Digest: digest,
-			Tags:   tagsByDigest[digest],
+			Digest: manifestDigest,
+			Tags:   tagsByDigest[manifestDigest],
 		})
+		if subjectDigest != "" {
+			referrers[subjectDigest] = append(referrers[subjectDigest], manifestDigest)
+		}
 		return nil
 	})
 	if respondwith.ObfuscatedErrorText(w, err) {
 		return
 	}
 
-	respondwith.JSON(w, http.StatusOK, keppel.ReplicaSyncPayload{Manifests: manifests})
+	respondwith.JSON(w, http.StatusOK, keppel.ReplicaSyncPayload{Manifests: manifests, Referrers: referrers})
 }

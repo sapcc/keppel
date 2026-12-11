@@ -34,7 +34,7 @@ type RepoClient struct {
 
 type repoRequest struct {
 	Method       string
-	Path         string
+	PathOrURL    string // repository-relative path or absolute URL
 	Query        url.Values
 	Headers      http.Header
 	Body         io.ReadSeeker
@@ -69,13 +69,24 @@ func (c *RepoClient) doRequest(ctx context.Context, r repoRequest) (*http.Respon
 		c.Scheme = "https"
 	}
 
-	uri := (&url.URL{
-		Scheme:   c.Scheme,
-		Host:     c.Host,
-		Path:     "v2",
-		RawQuery: r.Query.Encode(),
-	}).JoinPath(c.RepoName, r.Path)
-
+	baseURL := (&url.URL{
+		Scheme: c.Scheme,
+		Host:   c.Host,
+		Path:   "/v2/",
+	}).JoinPath(c.RepoName + "/")
+	uri, err := baseURL.Parse(r.PathOrURL)
+	if err != nil {
+		return nil, err
+	}
+	// Do not forward the registry's credentials to a different origin.
+	// This literal comparison assumes well-formed links with consistent host casing
+	// and port representation; equivalent origins are not normalized.
+	if uri.Scheme != c.Scheme || uri.Host != c.Host || uri.User != nil {
+		return nil, fmt.Errorf("request URL points outside upstream registry: %s", uri)
+	}
+	if r.Query != nil {
+		uri.RawQuery = r.Query.Encode()
+	}
 	// send request
 	resp, req, err := c.sendRequest(ctx, r, uri.String())
 	if err != nil {
@@ -124,7 +135,7 @@ func (c *RepoClient) doRequest(ctx context.Context, r repoRequest) (*http.Respon
 			}
 		}
 
-		return nil, unexpectedStatusCodeError{req, http.StatusOK, resp.Status}
+		return nil, unexpectedStatusCodeError{req, r.ExpectStatus, resp.Status, resp.StatusCode}
 	}
 
 	return resp, nil
@@ -133,13 +144,14 @@ func (c *RepoClient) doRequest(ctx context.Context, r repoRequest) (*http.Respon
 ////////////////////////////////////////////////////////////////////////////////
 
 type unexpectedStatusCodeError struct {
-	req            *http.Request
-	expectedStatus int
-	actualStatus   string
+	req                *http.Request
+	expectedStatusCode int
+	actualStatusText   string
+	actualStatusCode   int
 }
 
 func (e unexpectedStatusCodeError) Error() string {
 	return fmt.Sprintf("during %s %s: expected status %d, but got %s",
-		e.req.Method, html.EscapeString(e.req.URL.String()), e.expectedStatus, e.actualStatus,
+		e.req.Method, html.EscapeString(e.req.URL.String()), e.expectedStatusCode, e.actualStatusText,
 	)
 }
