@@ -147,7 +147,7 @@ func (w *WrappedTransport) SetInsecureSkipVerify(insecure bool) {
 	if orig.TLSClientConfig == nil {
 		orig.TLSClientConfig = &tls.Config{}
 	}
-	orig.TLSClientConfig.InsecureSkipVerify = insecure
+	orig.TLSClientConfig.InsecureSkipVerify = insecure //nolint:gosec // the flag is intentionally being set here
 }
 
 // SetOverrideUserAgent sets a User-Agent header that will be injected into all
