@@ -275,7 +275,7 @@ func TestManifestSyncJob(t *testing.T) {
 			// ManifestsSyncedAt timestamp on the repo, but otherwise not do anything
 			assert.ErrEqual(t, syncManifestsJob2.ProcessOne(s2.Ctx), nil)
 			tr.DBChanges().AssertEqualf(`
-					UPDATE repos SET next_manifest_sync_at = %d WHERE id = 1 AND account_name = 'test1' AND name = 'foo';
+					UPDATE repos SET next_manifest_sync_at = %d WHERE id = 1;
 				`,
 				s1.Clock.Now().Add(1*time.Hour).Unix(),
 			)
@@ -329,7 +329,7 @@ func TestManifestSyncJob(t *testing.T) {
 			assert.ErrEqual(t, syncManifestsJob2.ProcessOne(s2.Ctx), nil)
 			tr.DBChanges().AssertEqualf(`
 					UPDATE accounts SET is_deleting = TRUE WHERE name = 'test1';
-					UPDATE repos SET next_manifest_sync_at = %d WHERE id = 1 AND account_name = 'test1' AND name = 'foo';
+					UPDATE repos SET next_manifest_sync_at = %d WHERE id = 1;
 				`,
 				s1.Clock.Now().Add(1*time.Hour).Unix(),
 			)
@@ -351,7 +351,7 @@ func TestManifestSyncJob(t *testing.T) {
 				assert.ErrEqual(t, syncManifestsJob2.ProcessOne(s2.Ctx), nil)
 				tr.DBChanges().AssertEqualf(`
 						UPDATE manifests SET next_validation_at = %d WHERE repo_id = 1 AND digest = '%s';
-						UPDATE repos SET next_manifest_sync_at = %d WHERE id = 1 AND account_name = 'test1' AND name = 'foo';
+						UPDATE repos SET next_manifest_sync_at = %d WHERE id = 1;
 					`,
 					s1.Clock.Now().Add(models.ManifestValidationInterval).Unix(),
 					images[1].Manifest.Digest,
@@ -385,7 +385,7 @@ func TestManifestSyncJob(t *testing.T) {
 					DELETE FROM manifest_contents WHERE repo_id = 1 AND digest = '%[1]s';
 					%[5]sUPDATE manifests SET next_validation_at = %[6]d WHERE repo_id = 1 AND digest = '%[3]s';
 					DELETE FROM manifests WHERE repo_id = 1 AND digest = '%[1]s';
-					UPDATE repos SET next_manifest_sync_at = %[4]d WHERE id = 1 AND account_name = 'test1' AND name = 'foo';
+					UPDATE repos SET next_manifest_sync_at = %[4]d WHERE id = 1;
 					UPDATE tags SET digest = '%[3]s', pushed_at = %[2]d, last_pulled_at = NULL WHERE repo_id = 1 AND name = 'latest';
 					DELETE FROM trivy_security_info WHERE repo_id = 1 AND digest = '%[1]s';
 				`,
@@ -431,7 +431,7 @@ func TestManifestSyncJob(t *testing.T) {
 			}
 			tr.DBChanges().AssertEqualf(`
 				%s
-				UPDATE repos SET next_manifest_sync_at = %d WHERE id = 1 AND account_name = 'test1' AND name = 'foo';
+				UPDATE repos SET next_manifest_sync_at = %d WHERE id = 1;
 				DELETE FROM tags WHERE repo_id = 1 AND name = 'latest';`,
 				manifestValidationBecauseOfExistingTag,
 				s1.Clock.Now().Add(5*time.Minute).Unix(),
@@ -459,7 +459,7 @@ func TestManifestSyncJob(t *testing.T) {
 					DELETE FROM manifest_manifest_refs WHERE repo_id = 1 AND parent_digest = '%[2]s' AND child_digest = '%[1]s';
 					DELETE FROM manifests WHERE repo_id = 1 AND digest = '%[2]s';
 					DELETE FROM manifests WHERE repo_id = 1 AND digest = '%[1]s';
-					UPDATE repos SET next_manifest_sync_at = %[4]d WHERE id = 1 AND account_name = 'test1' AND name = 'foo';
+					UPDATE repos SET next_manifest_sync_at = %[4]d WHERE id = 1;
 					DELETE FROM tags WHERE repo_id = 1 AND name = 'other';
 					DELETE FROM trivy_security_info WHERE repo_id = 1 AND digest = '%[2]s';
 					DELETE FROM trivy_security_info WHERE repo_id = 1 AND digest = '%[1]s';
@@ -488,7 +488,7 @@ func TestManifestSyncJob(t *testing.T) {
 			)
 			assert.ErrEqual(t, syncManifestsJob2.ProcessOne(s2.Ctx), expectedError)
 			tr.DBChanges().AssertEqualf(`
-				UPDATE repos SET next_manifest_sync_at = %d WHERE id = 1 AND account_name = 'test1' AND name = 'foo';
+				UPDATE repos SET next_manifest_sync_at = %d WHERE id = 1;
 				`,
 				s1.Clock.Now().Add(5*time.Minute).Unix(),
 			)
@@ -527,7 +527,7 @@ func TestManifestSyncJob(t *testing.T) {
 					DELETE FROM manifest_blob_refs WHERE repo_id = 1 AND digest = '%[1]s' AND blob_id = 3;
 					DELETE FROM manifest_contents WHERE repo_id = 1 AND digest = '%[1]s';
 					DELETE FROM manifests WHERE repo_id = 1 AND digest = '%[1]s';
-					DELETE FROM repos WHERE id = 1 AND account_name = 'test1' AND name = 'foo';
+					DELETE FROM repos WHERE id = 1;
 					DELETE FROM trivy_security_info WHERE repo_id = 1 AND digest = '%[1]s';
 				`,
 				images[1].Manifest.Digest,
@@ -603,12 +603,12 @@ func TestCheckTrivySecurityStatus(t *testing.T) {
 		assert.ErrEqual(t, trivyJob.ProcessOne(s.Ctx), nil)
 		assert.ErrEqual(t, trivyJob.ProcessOne(s.Ctx), sql.ErrNoRows)
 		tr.DBChanges().AssertEqualf(`
-			UPDATE blobs SET blocks_vuln_scanning = 'none' WHERE id = 1 AND account_name = 'test1' AND digest = '%[12]s';
-			UPDATE blobs SET blocks_vuln_scanning = 'too-large' WHERE id = 11 AND account_name = 'test1' AND digest = '%[17]s';
-			UPDATE blobs SET blocks_vuln_scanning = 'none' WHERE id = 3 AND account_name = 'test1' AND digest = '%[13]s';
-			UPDATE blobs SET blocks_vuln_scanning = 'none' WHERE id = 5 AND account_name = 'test1' AND digest = '%[14]s';
-			UPDATE blobs SET blocks_vuln_scanning = 'too-large' WHERE id = 7 AND account_name = 'test1' AND digest = '%[15]s';
-			UPDATE blobs SET blocks_vuln_scanning = 'too-large' WHERE id = 9 AND account_name = 'test1' AND digest = '%[16]s';
+			UPDATE blobs SET blocks_vuln_scanning = 'none' WHERE id = 1;
+			UPDATE blobs SET blocks_vuln_scanning = 'too-large' WHERE id = 11;
+			UPDATE blobs SET blocks_vuln_scanning = 'none' WHERE id = 3;
+			UPDATE blobs SET blocks_vuln_scanning = 'none' WHERE id = 5;
+			UPDATE blobs SET blocks_vuln_scanning = 'too-large' WHERE id = 7;
+			UPDATE blobs SET blocks_vuln_scanning = 'too-large' WHERE id = 9;
 			UPDATE trivy_security_info SET vuln_status = 'Critical', next_check_at = %[9]d, checked_at = %[8]d, check_duration_secs = 0, has_enriched_report = TRUE WHERE repo_id = 1 AND digest = '%[1]s';
 			UPDATE trivy_security_info SET next_check_at = %[9]d, checked_at = %[8]d, check_duration_secs = 0 WHERE repo_id = 1 AND digest = '%[2]s';
 			UPDATE trivy_security_info SET vuln_status = 'Unsupported', message = 'vulnerability scanning is not supported for uncompressed image layers above %[11]g GiB', next_check_at = %[10]d WHERE repo_id = 1 AND digest = '%[6]s';
@@ -617,8 +617,7 @@ func TestCheckTrivySecurityStatus(t *testing.T) {
 			UPDATE trivy_security_info SET vuln_status = 'Clean', next_check_at = %[9]d, checked_at = %[8]d, check_duration_secs = 0, has_enriched_report = TRUE WHERE repo_id = 1 AND digest = '%[3]s';
 			UPDATE trivy_security_info SET vuln_status = 'Unsupported', message = 'vulnerability scanning is not supported for uncompressed image layers above %[11]g GiB', next_check_at = %[10]d WHERE repo_id = 1 AND digest = '%[5]s';
 		`, images[0].Manifest.Digest, imageList.Manifest.Digest, images[1].Manifest.Digest, images[2].Manifest.Digest, images[3].Manifest.Digest, images[4].Manifest.Digest, images[5].Manifest.Digest,
-			s.Clock.Now().Unix(), s.Clock.Now().Add(60*time.Minute).Unix(), s.Clock.Now().Add(24*time.Hour).Unix(), blobUncompressedSizeTooBigGiB,
-			images[0].Layers[0].Digest, images[1].Layers[0].Digest, images[2].Layers[0].Digest, images[3].Layers[0].Digest, images[4].Layers[0].Digest, images[5].Layers[0].Digest)
+			s.Clock.Now().Unix(), s.Clock.Now().Add(60*time.Minute).Unix(), s.Clock.Now().Add(24*time.Hour).Unix(), blobUncompressedSizeTooBigGiB)
 
 		// for scannable images, a report should now be cached in storage
 		s.ExpectTrivyReportExistsInStorage(t, imageManifests[0], "json", must.ReturnT(os.ReadFile("fixtures/trivy/report-vulnerable.json"))(t))
@@ -676,9 +675,9 @@ func TestCheckTrivySecurityStatusWithError(t *testing.T) {
 		expectedError := fmt.Sprintf("cannot check manifest test1/foo@%s: scan error: trivy proxy did not return 200: 500 simulated error", image.Manifest.Digest)
 		assert.ErrEqual(t, trivyJob.ProcessOne(s.Ctx), expectedError)
 		tr.DBChanges().AssertEqualf(`
-			UPDATE blobs SET blocks_vuln_scanning = 'none' WHERE id = 1 AND account_name = 'test1' AND digest = '%[1]s';
-			UPDATE trivy_security_info SET vuln_status = 'Error', message = 'scan error: trivy proxy did not return 200: 500 simulated error', next_check_at = 5700 WHERE repo_id = 1 AND digest = '%[2]s';
-		`, image.Layers[0].Digest, image.Manifest.Digest)
+			UPDATE blobs SET blocks_vuln_scanning = 'none' WHERE id = 1;
+			UPDATE trivy_security_info SET vuln_status = 'Error', message = 'scan error: trivy proxy did not return 200: 500 simulated error', next_check_at = 5700 WHERE repo_id = 1 AND digest = '%[1]s';
+		`, image.Manifest.Digest)
 
 		// on error, no report gets cached
 		s.ExpectTrivyReportMissingInStorage(t, imageManifest, "json")
@@ -715,9 +714,9 @@ func TestCheckTrivySecurityStatusWithPolicies(t *testing.T) {
 		assert.ErrEqual(t, trivyJob.ProcessOne(s.Ctx), nil)
 		assert.ErrEqual(t, trivyJob.ProcessOne(s.Ctx), sql.ErrNoRows)
 		tr.DBChanges().AssertEqualf(`
-			UPDATE blobs SET blocks_vuln_scanning = 'none' WHERE id = 1 AND account_name = 'test1' AND digest = '%[1]s';
-			UPDATE trivy_security_info SET vuln_status = '%[2]s', next_check_at = %[3]d, checked_at = %[4]d, check_duration_secs = 0, has_enriched_report = TRUE WHERE repo_id = 1 AND digest = '%[5]s';
-		`, image.Layers[0].Digest, models.CriticalSeverity, s.Clock.Now().Add(60*time.Minute).Unix(), s.Clock.Now().Unix(), image.Manifest.Digest)
+			UPDATE blobs SET blocks_vuln_scanning = 'none' WHERE id = 1;
+			UPDATE trivy_security_info SET vuln_status = '%[1]s', next_check_at = %[2]d, checked_at = %[3]d, check_duration_secs = 0, has_enriched_report = TRUE WHERE repo_id = 1 AND digest = '%[4]s';
+		`, models.CriticalSeverity, s.Clock.Now().Add(60*time.Minute).Unix(), s.Clock.Now().Unix(), image.Manifest.Digest)
 
 		// the actual checks in this test all look similar: we update the policies
 		// on the account, then check the resulting vuln_status on the image
@@ -847,9 +846,9 @@ func TestCheckTrivySecurityStatusWithEOSL(t *testing.T) {
 		assert.ErrEqual(t, trivyJob.ProcessOne(s.Ctx), nil)
 		assert.ErrEqual(t, trivyJob.ProcessOne(s.Ctx), sql.ErrNoRows)
 		tr.DBChanges().AssertEqualf(`
-			UPDATE blobs SET blocks_vuln_scanning = 'none' WHERE id = 1 AND account_name = 'test1' AND digest = '%[1]s';
-			UPDATE trivy_security_info SET vuln_status = '%[2]s', next_check_at = NULL, checked_at = %[3]d, check_duration_secs = 0, has_enriched_report = TRUE WHERE repo_id = 1 AND digest = '%[4]s';
-		`, image.Layers[0].Digest, models.RottenVulnerabilityStatus, s.Clock.Now().Unix(), image.Manifest.Digest)
+			UPDATE blobs SET blocks_vuln_scanning = 'none' WHERE id = 1;
+			UPDATE trivy_security_info SET vuln_status = '%[1]s', next_check_at = NULL, checked_at = %[2]d, check_duration_secs = 0, has_enriched_report = TRUE WHERE repo_id = 1 AND digest = '%[3]s';
+		`, models.RottenVulnerabilityStatus, s.Clock.Now().Unix(), image.Manifest.Digest)
 
 		s.ExpectTrivyReportExistsInStorage(t, manifest, "json", must.ReturnT(os.ReadFile("fixtures/trivy/report-eosl-with-enriched.json"))(t))
 	})
@@ -932,14 +931,13 @@ func TestVulnerabilityStatusChanged(t *testing.T) {
 		assert.ErrEqual(t, trivyJob.ProcessOne(s.Ctx), nil)
 		assert.ErrEqual(t, trivyJob.ProcessOne(s.Ctx), sql.ErrNoRows)
 		tr.DBChanges().AssertEqualf(`
-			UPDATE blobs SET blocks_vuln_scanning = 'none' WHERE id = 1 AND account_name = 'test1' AND digest = '%[7]s';
-			UPDATE blobs SET blocks_vuln_scanning = 'none' WHERE id = 3 AND account_name = 'test1' AND digest = '%[8]s';
+			UPDATE blobs SET blocks_vuln_scanning = 'none' WHERE id = 1;
+			UPDATE blobs SET blocks_vuln_scanning = 'none' WHERE id = 3;
 			UPDATE trivy_security_info SET vuln_status = 'Critical', next_check_at = %[5]d, checked_at = %[4]d, check_duration_secs = 0, has_enriched_report = TRUE WHERE repo_id = 1 AND digest = '%[1]s';
 			UPDATE trivy_security_info SET next_check_at = %[5]d, checked_at = %[4]d, check_duration_secs = 0 WHERE repo_id = 1 AND digest = '%[2]s';
 			UPDATE trivy_security_info SET vuln_status = 'Clean', next_check_at = %[5]d, checked_at = %[4]d, check_duration_secs = 0, has_enriched_report = TRUE WHERE repo_id = 1 AND digest = '%[3]s';
 		`, images[0].Manifest.Digest, imageList.Manifest.Digest, images[1].Manifest.Digest,
-			s.Clock.Now().Unix(), s.Clock.Now().Add(60*time.Minute).Unix(), s.Clock.Now().Add(24*time.Hour).Unix(),
-			images[0].Layers[0].Digest, images[1].Layers[0].Digest)
+			s.Clock.Now().Unix(), s.Clock.Now().Add(60*time.Minute).Unix())
 
 		// for scannable images, a report should now be cached in storage
 		s.ExpectTrivyReportExistsInStorage(t, imageManifests[0], "json", must.ReturnT(os.ReadFile("fixtures/trivy/report-vulnerable.json"))(t))
@@ -1090,9 +1088,9 @@ func TestCheckTrivySecurityStatusWithWrongMediaType(t *testing.T) {
 		assert.ErrEqual(t, trivyJob.ProcessOne(s.Ctx), nil)
 		assert.ErrEqual(t, trivyJob.ProcessOne(s.Ctx), sql.ErrNoRows)
 		tr.DBChanges().AssertEqualf(`
-			UPDATE blobs SET blocks_vuln_scanning = 'cannot-decompress' WHERE id = 1 AND account_name = 'test1' AND digest = '%[2]s';
-			UPDATE trivy_security_info SET vuln_status = 'Unsupported', message = 'vulnerability scanning is not supported because an image layer could not be decompressed', next_check_at = %[3]d WHERE repo_id = 1 AND digest = '%[1]s';
-		`, badImageManifest.Digest, badImage.Layers[0].Digest,
+			UPDATE blobs SET blocks_vuln_scanning = 'cannot-decompress' WHERE id = 1;
+			UPDATE trivy_security_info SET vuln_status = 'Unsupported', message = 'vulnerability scanning is not supported because an image layer could not be decompressed', next_check_at = %[2]d WHERE repo_id = 1 AND digest = '%[1]s';
+		`, badImageManifest.Digest,
 			s.Clock.Now().Add(24*time.Hour).Unix(),
 		)
 	})
@@ -1117,9 +1115,9 @@ func TestCheckTrivySecurityStatusWithWrongZstdMediaType(t *testing.T) {
 		assert.ErrEqual(t, trivyJob.ProcessOne(s.Ctx), nil)
 		assert.ErrEqual(t, trivyJob.ProcessOne(s.Ctx), sql.ErrNoRows)
 		tr.DBChanges().AssertEqualf(`
-			UPDATE blobs SET blocks_vuln_scanning = 'cannot-decompress' WHERE id = 1 AND account_name = 'test1' AND digest = '%[2]s';
-			UPDATE trivy_security_info SET vuln_status = 'Unsupported', message = 'vulnerability scanning is not supported because an image layer could not be decompressed', next_check_at = %[3]d WHERE repo_id = 1 AND digest = '%[1]s';
-		`, badImageManifest.Digest, badImage.Layers[0].Digest,
+			UPDATE blobs SET blocks_vuln_scanning = 'cannot-decompress' WHERE id = 1;
+			UPDATE trivy_security_info SET vuln_status = 'Unsupported', message = 'vulnerability scanning is not supported because an image layer could not be decompressed', next_check_at = %[2]d WHERE repo_id = 1 AND digest = '%[1]s';
+		`, badImageManifest.Digest,
 			s.Clock.Now().Add(24*time.Hour).Unix(),
 		)
 	})

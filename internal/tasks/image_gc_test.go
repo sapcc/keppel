@@ -67,7 +67,7 @@ func TestGCUntaggedImages(t *testing.T) {
 			UPDATE accounts SET gc_policies_json = '%[1]s' WHERE name = 'test1';
 			UPDATE manifests SET gc_status_json = '{"relevant_policies":[]}' WHERE repo_id = 1 AND digest = '%[2]s';
 			UPDATE manifests SET gc_status_json = '{"relevant_policies":[]}' WHERE repo_id = 1 AND digest = '%[3]s';
-			UPDATE repos SET next_gc_at = %[4]d WHERE id = 1 AND account_name = 'test1' AND name = 'foo';
+			UPDATE repos SET next_gc_at = %[4]d WHERE id = 1;
 		`,
 		ineffectiveGCPoliciesJSON,
 		images[0].Manifest.Digest,
@@ -93,7 +93,7 @@ func TestGCUntaggedImages(t *testing.T) {
 			UPDATE manifests SET gc_status_json = '{"protected_by_parent":"%[1]s"}' WHERE repo_id = 1 AND digest = '%[2]s';
 			UPDATE manifests SET gc_status_json = '{"protected_by_recent_upload":true}' WHERE repo_id = 1 AND digest = '%[1]s';
 			UPDATE manifests SET gc_status_json = '{"protected_by_parent":"%[1]s"}' WHERE repo_id = 1 AND digest = '%[3]s';
-			UPDATE repos SET next_gc_at = %[4]d WHERE id = 1 AND account_name = 'test1' AND name = 'foo';
+			UPDATE repos SET next_gc_at = %[4]d WHERE id = 1;
 		`,
 		imageList.Manifest.Digest,
 		images[0].Manifest.Digest,
@@ -119,7 +119,7 @@ func TestGCUntaggedImages(t *testing.T) {
 			DELETE FROM manifest_contents WHERE repo_id = 1 AND digest = '%[2]s';
 			UPDATE manifests SET gc_status_json = '{"relevant_policies":%[3]s}' WHERE repo_id = 1 AND digest = '%[1]s';
 			DELETE FROM manifests WHERE repo_id = 1 AND digest = '%[2]s';
-			UPDATE repos SET next_gc_at = %[4]d WHERE id = 1 AND account_name = 'test1' AND name = 'foo';
+			UPDATE repos SET next_gc_at = %[4]d WHERE id = 1;
 			DELETE FROM trivy_security_info WHERE repo_id = 1 AND digest = '%[2]s';
 		`,
 		images[0].Manifest.Digest,
@@ -209,7 +209,7 @@ func TestGCMatchOnTag(t *testing.T) {
 			UPDATE manifests SET gc_status_json = '{"protected_by_policy":%[7]s}' WHERE repo_id = 1 AND digest = '%[4]s';
 			UPDATE manifests SET gc_status_json = '{"protected_by_policy":%[6]s}' WHERE repo_id = 1 AND digest = '%[3]s';
 			UPDATE manifests SET gc_status_json = '{"protected_by_policy":%[5]s}' WHERE repo_id = 1 AND digest = '%[2]s';
-			UPDATE repos SET next_gc_at = %[8]d WHERE id = 1 AND account_name = 'test1' AND name = 'foo';
+			UPDATE repos SET next_gc_at = %[8]d WHERE id = 1;
 			DELETE FROM tags WHERE repo_id = 1 AND name = 'zeroone';
 			DELETE FROM tags WHERE repo_id = 1 AND name = 'zerothree';
 			DELETE FROM tags WHERE repo_id = 1 AND name = 'zerotwo';
@@ -304,7 +304,7 @@ func TestGCProtectOldestAndNewest(t *testing.T) {
 			UPDATE manifests SET gc_status_json = '{"protected_by_policy":%[8]s}' WHERE repo_id = 1 AND digest = '%[5]s';
 			UPDATE manifests SET gc_status_json = '{"protected_by_policy":%[8]s}' WHERE repo_id = 1 AND digest = '%[6]s';
 			UPDATE manifests SET gc_status_json = '{"protected_by_policy":%[7]s}' WHERE repo_id = 1 AND digest = '%[2]s';
-			UPDATE repos SET next_gc_at = %[9]d WHERE id = 1 AND account_name = 'test1' AND name = 'foo';
+			UPDATE repos SET next_gc_at = %[9]d WHERE id = 1;
 			DELETE FROM trivy_security_info WHERE repo_id = 1 AND digest = '%[4]s';
 		`,
 			images[0].Manifest.Digest,
@@ -361,7 +361,7 @@ func TestGCProtectComesTooLate(t *testing.T) {
 			DELETE FROM manifest_contents WHERE repo_id = 1 AND digest = '%[2]s';
 			UPDATE manifests SET gc_status_json = '{"protected_by_policy":%[3]s}' WHERE repo_id = 1 AND digest = '%[1]s';
 			DELETE FROM manifests WHERE repo_id = 1 AND digest = '%[2]s';
-			UPDATE repos SET next_gc_at = %[4]d WHERE id = 1 AND account_name = 'test1' AND name = 'foo';
+			UPDATE repos SET next_gc_at = %[4]d WHERE id = 1;
 			DELETE FROM tags WHERE repo_id = 1 AND name = 'latest';
 			DELETE FROM trivy_security_info WHERE repo_id = 1 AND digest = '%[2]s';
 		`,
@@ -401,7 +401,7 @@ func TestGCProtectSubject(t *testing.T) {
 	tr.DBChanges().AssertEqualf(`
 			UPDATE manifests SET gc_status_json = '{"protected_by_subject":"%[1]s"}' WHERE repo_id = 1 AND digest = '%[2]s';
 			UPDATE manifests SET gc_status_json = '{"relevant_policies":%[3]s}' WHERE repo_id = 1 AND digest = '%[1]s';
-			UPDATE repos SET next_gc_at = %[4]d WHERE id = 1 AND account_name = 'test1' AND name = 'foo';
+			UPDATE repos SET next_gc_at = %[4]d WHERE id = 1;
 		`,
 		image.Manifest.Digest, subjectManifest.Manifest.Digest, deletingGCPolicyJSON, s.Clock.Now().Add(1*time.Hour).Unix(),
 	)
@@ -430,7 +430,7 @@ func TestTagPolicyProtectsFromGCManifest(t *testing.T) {
 	assert.ErrEqual(t, garbageJob.ProcessOne(s.Ctx), sql.ErrNoRows)
 	tr.DBChanges().AssertEqualf(`
 			UPDATE manifests SET gc_status_json = '{"protected_by_tag_policy":%[1]s}' WHERE repo_id = 1 AND digest = '%[2]s';
-			UPDATE repos SET next_gc_at = %[3]d WHERE id = 1 AND account_name = 'test1' AND name = 'foo';
+			UPDATE repos SET next_gc_at = %[3]d WHERE id = 1;
 		`,
 		deletingTagPolicyJSON, image.Manifest.Digest, s.Clock.Now().Add(1*time.Hour).Unix(),
 	)
